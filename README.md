@@ -1,0 +1,2 @@
+# SyntaxIQ
+Intelligent code analysis
