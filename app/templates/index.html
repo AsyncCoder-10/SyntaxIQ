@@ -1,0 +1,197 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <title>Realtime Source Code Analyzer</title>
+    <style>
+      body {
+        font-family: system-ui, sans-serif;
+        max-width: 800px;
+        margin: 2rem auto;
+        padding: 0 1rem;
+      }
+      #chat {
+        border: 1px solid #ddd;
+        border-radius: 8px;
+        padding: 1rem;
+        height: 400px;
+        overflow-y: auto;
+        margin-bottom: 1rem;
+        background: #f9f9f9;
+      }
+      .message {
+        margin-bottom: 10px;
+      }
+      .user {
+        color: #007bff;
+        font-weight: bold;
+      }
+      .ai {
+        color: #28a745;
+        font-weight: bold;
+      }
+      input[type="text"] {
+        width: 75%;
+        padding: 10px;
+        border: 1px solid #ccc;
+        border-radius: 4px;
+      }
+      button {
+        padding: 10px 20px;
+        background: #007bff;
+        color: white;
+        border: none;
+        border-radius: 4px;
+        cursor: pointer;
+      }
+      button:hover {
+        background: #0056b3;
+      }
+      #ingest-area {
+        margin-bottom: 20px;
+        padding: 15px;
+        background: #e9ecef;
+        border-radius: 8px;
+      }
+    </style>
+  </head>
+  <body>
+    <h1>Source Code Analyzer</h1>
+
+    <div id="ingest-area">
+      <h3>1. Index a Repository</h3>
+      <input
+        type="text"
+        id="repo-url"
+        placeholder="https://github.com/user/repo"
+        style="width: 70%"
+      />
+      <button onclick="ingestRepo()">Ingest</button>
+      <span
+        id="ingest-status"
+        style="margin-left: 10px; font-style: italic"
+      ></span>
+    </div>
+
+    <div id="chat"></div>
+
+    <form id="chat-form">
+      <input
+        type="text"
+        id="message"
+        placeholder="Ask a question about the code..."
+        required
+      />
+      <button type="submit">Send</button>
+    </form>
+
+    <script>
+      // Read repository input and start server-side cloning and indexing.
+      async function ingestRepo() {
+        // Read the GitHub repository URL entered by the user.
+        const url = document.getElementById("repo-url").value;
+        // Locate the status label that reports ingestion progress.
+        const status = document.getElementById("ingest-status");
+        // Stop immediately when no URL is provided.
+        if (!url) return alert("Please enter a URL");
+
+        // Inform the user that indexing can take time.
+        status.innerText = "Cloning and indexing... (This may take a minute)";
+        try {
+          // Send the repository URL to Flask as JSON.
+          const res = await fetch("/chatbot", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ repo_url: url }),
+          });
+          // Decode the backend JSON response.
+          const data = await res.json();
+          // Display the backend success or error message.
+          status.innerText = data.message;
+          // Color green for success and red for failure.
+          status.style.color = data.status === "success" ? "green" : "red";
+        } catch (e) {
+          // Report network or unexpected browser-side failure.
+          status.innerText = "Error during ingestion.";
+          status.style.color = "red";
+        }
+      }
+
+      // Find the form and chat elements used for streamed questions.
+      const form = document.getElementById("chat-form");
+      const chatBox = document.getElementById("chat");
+      const messageInput = document.getElementById("message");
+
+      // Process chat submission without refreshing the browser page.
+      form.addEventListener("submit", async (e) => {
+        // Prevent the browser's normal form-navigation behavior.
+        e.preventDefault();
+        // Remove surrounding whitespace from the question.
+        const msg = messageInput.value.trim();
+        // Ignore empty submitted messages.
+        if (!msg) return;
+
+        // Add the user's question to the visible transcript.
+        chatBox.innerHTML += `<div class="message"><span class="user">You:</span> ${msg}</div>`;
+        // Clear the input for the next question.
+        messageInput.value = "";
+
+        // Create a separate element for the AI's streamed answer.
+        const aiMessageDiv = document.createElement("div");
+        aiMessageDiv.className = "message";
+        aiMessageDiv.innerHTML = `<span class="ai">AI:</span> <span class="content"></span>`;
+        // Append the AI element to the chat transcript.
+        chatBox.appendChild(aiMessageDiv);
+        // Keep a reference to the inner span that receives answer text.
+        const contentSpan = aiMessageDiv.querySelector(".content");
+
+        try {
+          // POST the question to the streaming Flask endpoint.
+          const response = await fetch("/get", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ msg: msg }),
+          });
+
+          // Read the response incrementally rather than waiting for completion.
+          const reader = response.body.getReader();
+          // Decode bytes received from the HTTP stream as UTF-8 text.
+          const decoder = new TextDecoder();
+          // Buffer text until a complete SSE event is available.
+          let buffer = "";
+
+          while (true) {
+            // Wait for the next chunk or the end of the response.
+            const { done, value } = await reader.read();
+            if (done) break;
+
+            // Append decoded bytes to the existing partial buffer.
+            buffer += decoder.decode(value, { stream: true });
+            // SSE events are separated by a blank line.
+            const lines = buffer.split("\n\n");
+            // Retain an incomplete final event for the next network chunk.
+            buffer = lines.pop(); // Keep the last partial chunk
+
+            // Process each complete event line.
+            for (const line of lines) {
+              // Ignore lines that are not data events.
+              if (line.startsWith("data: ")) {
+                // Remove the SSE "data: " prefix.
+                const data = line.substring(6);
+                // Stop parsing when the server sends the completion marker.
+                if (data === "[DONE]") break;
+                // Append answer text without replacing previous streamed chunks.
+                contentSpan.innerText += data;
+                // Scroll the chat box after every new answer fragment.
+                chatBox.scrollTop = chatBox.scrollHeight; // Auto-scroll
+              }
+            }
+          }
+        } catch (err) {
+          // Show a browser-readable connection error inside the AI message.
+          contentSpan.innerText += " [Error connecting to server]";
+        }
+      });
+    </script>
+  </body>
+</html>

@@ -1,0 +1,11 @@
+Flask
+langchain-classic
+langchain-community
+langchain-openai
+langchain-huggingface
+chromadb
+GitPython
+python-dotenv
+pydantic
+sentence-transformers
+gunicorn
